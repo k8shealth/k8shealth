@@ -3,8 +3,8 @@ name: k8shealth-agent-script
 description: ConfigMap with health-agent.sh, copied into every namespace that has labelled workloads
 
 type: application
-version: "1.0.361"
-appVersion: "1.0.361"
+version: "1.0.364"
+appVersion: "1.0.364"
 home: https://k8shealth.io
 icon: https://k8shealth.io/img/favicon-heart.svg
 keywords:

@@ -93,7 +93,8 @@ ingress:
 
 publicIngress:
   enabled: false
-  # When enabled, exposes ONLY the push monitor signal endpoints (/api/push/{ping,ok,fail}/{token}) to the public internet.
+  # When enabled, exposes ONLY the heartbeat signal endpoints (/api/heartbeat/{ping,ok,fail}/{token}) to the public internet.
+  # /api/push/ is the deprecated alias of the same endpoints: listing it below also exposes the three /api/heartbeat/ paths.
   # The token in the URL is the sole authenticator — no IP whitelisting required.
   # Enable in your cluster's values-prod.yaml and set the host to match your public hostname.
   # hosts:

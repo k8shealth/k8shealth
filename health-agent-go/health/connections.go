@@ -2,6 +2,7 @@ package health
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -34,12 +35,19 @@ type ConnectionScanner struct {
 	mu          sync.RWMutex
 	connections map[connKey]*connEntry // key = (remote "ip:port", local port)
 	software    *SoftwareScanner       // optional; see software_detect.go
+
+	// Reused by every scan so the once-a-second pass over the kernel tables allocates next to nothing
+	// (a pod with 2,400 sockets used to create ~1.3 MB of garbage per second just parsing them).
+	rd   *bufio.Reader
+	seen map[connKey]struct{}
 }
 
 // NewConnectionScanner returns a new ConnectionScanner.
 func NewConnectionScanner() *ConnectionScanner {
 	return &ConnectionScanner{
 		connections: make(map[connKey]*connEntry),
+		rd:          bufio.NewReaderSize(nil, 32*1024),
+		seen:        make(map[connKey]struct{}),
 	}
 }
 
@@ -73,6 +81,9 @@ func normalizeLocalPort(p int) int {
 	return p
 }
 
+// procNetTCPFiles are the kernel tables read on every scan (a variable so tests can point them at fixtures).
+var procNetTCPFiles = []string{"/proc/net/tcp", "/proc/net/tcp6"}
+
 // connKey combines remote ip:port and local port into a map key.
 type connKey struct {
 	remote    string // "ip:port"
@@ -83,49 +94,22 @@ type connKey struct {
 // Filtering (port skip list, inbound detection) is now done server-side by the manager,
 // so the agent sends raw connections.  Only loopback / link-local IPs are still dropped
 // here because they can never be valid external dependencies regardless of policy.
+//
+// The tables are parsed as bytes: the cheap tests (ESTABLISHED, remote port below the skip range) run first and
+// a string is built only for the few sockets that survive them. On a pod whose remote ports are almost all
+// ephemeral (every inbound client) that is nearly every line, so nearly nothing is allocated.
 func (s *ConnectionScanner) scan() {
 	now := time.Now()
-	seen := make(map[connKey]struct{})
+	clear(s.seen)
+	skipFrom := config.AgentSettings.GetConnSkipPortRangeFrom()
 
-	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+	for _, path := range procNetTCPFiles {
 		f, err := os.Open(path)
 		if err != nil {
 			continue // not available on Windows/local dev — silently skip
 		}
-		scanner := bufio.NewScanner(f)
-		scanner.Scan() // skip header line
-		for scanner.Scan() {
-			fields := strings.Fields(scanner.Text())
-			if len(fields) < 4 {
-				continue
-			}
-			if fields[3] != tcpStateEstablished {
-				continue // only ESTABLISHED connections
-			}
-			isIPv6 := strings.HasSuffix(path, "tcp6")
-			// Decode remote address (the dependency this pod connects to).
-			ip, remotePort, err := decodeHexAddr(fields[2], isIPv6)
-			if err != nil || skipIP(ip) {
-				continue
-			}
-			// Pre-filter ephemeral / NodePort range before accumulating in the map.
-			// Inbound connections from Kubernetes clients have ephemeral source ports
-			// (>= 32768 on Linux), which the manager also discards server-side via
-			// conn_skip_port_range_from (default 30000).  Accumulating them agent-side
-			// for 24 h caused OOM on high-traffic pods (e.g. mobile-notifications during
-			// calendar events).  Only well-known service ports (3306, 6379, 443, 8080 …)
-			// are relevant for dependency insight — those are always < 30000.
-			if skipFrom := config.AgentSettings.GetConnSkipPortRangeFrom(); skipFrom > 0 && remotePort >= skipFrom {
-				continue
-			}
-			// Decode local port — sent to manager so it can classify inbound vs. outbound.
-			_, localPort, localErr := decodeHexAddr(fields[1], isIPv6)
-			if localErr != nil {
-				localPort = 0
-			}
-			localPort = normalizeLocalPort(localPort)
-			seen[connKey{remote: fmt.Sprintf("%s:%d", ip, remotePort), localPort: localPort}] = struct{}{}
-		}
+		s.rd.Reset(f)
+		s.readTable(s.rd, strings.HasSuffix(path, "tcp6"), skipFrom)
 		f.Close()
 	}
 
@@ -138,7 +122,7 @@ func (s *ConnectionScanner) scan() {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for k := range seen {
+	for k := range s.seen {
 		if e, ok := s.connections[k]; ok {
 			e.lastSeen = now
 		} else {
@@ -152,6 +136,117 @@ func (s *ConnectionScanner) scan() {
 			delete(s.connections, k)
 		}
 	}
+}
+
+// readTable adds the sockets of one /proc/net/tcp{,6} table to s.seen.
+func (s *ConnectionScanner) readTable(rd *bufio.Reader, isIPv6 bool, skipFrom int) {
+	first := true
+	for {
+		line, err := rd.ReadSlice(lineEnd)
+		if err != nil && err != bufio.ErrBufferFull {
+			if len(line) == 0 {
+				return
+			}
+		}
+		if err == bufio.ErrBufferFull { // a line this long is not a socket row: drop the rest of it
+			for err == bufio.ErrBufferFull {
+				_, err = rd.ReadSlice(lineEnd)
+			}
+			continue
+		}
+		if first { // header
+			first = false
+			continue
+		}
+		s.addRow(line, isIPv6, skipFrom)
+		if err != nil {
+			return
+		}
+	}
+}
+
+// addRow handles one table row: "sl: local_address rem_address st ...".
+func (s *ConnectionScanner) addRow(line []byte, isIPv6 bool, skipFrom int) {
+	_, pos := nextField(line, 0) // sl
+	local, pos := nextField(line, pos)
+	remote, pos := nextField(line, pos)
+	state, _ := nextField(line, pos)
+	if len(state) != 2 || state[0] != '0' || state[1] != '1' {
+		return // only ESTABLISHED connections
+	}
+	rc := bytes.LastIndexByte(remote, ':')
+	if rc < 0 {
+		return
+	}
+	remotePort, ok := parseHexInt(remote[rc+1:])
+	if !ok {
+		return
+	}
+	// Pre-filter ephemeral / NodePort range before accumulating in the map.
+	// Inbound connections from Kubernetes clients have ephemeral source ports
+	// (>= 32768 on Linux), which the manager also discards server-side via
+	// conn_skip_port_range_from (default 30000).  Accumulating them agent-side
+	// for 24 h caused OOM on high-traffic pods (e.g. mobile-notifications during
+	// calendar events).  Only well-known service ports (3306, 6379, 443, 8080 ...)
+	// are relevant for dependency insight - those are always < 30000.
+	if skipFrom > 0 && remotePort >= skipFrom {
+		return
+	}
+	ip, _, err := decodeHexAddr(string(remote), isIPv6)
+	if err != nil || skipIP(ip) {
+		return
+	}
+	// Local port - sent to manager so it can classify inbound vs. outbound.
+	localPort := 0
+	if lc := bytes.LastIndexByte(local, ':'); lc >= 0 {
+		if p, ok := parseHexInt(local[lc+1:]); ok {
+			localPort = p
+		}
+	}
+	s.seen[connKey{remote: ip + ":" + strconv.Itoa(remotePort), localPort: normalizeLocalPort(localPort)}] = struct{}{}
+}
+
+const (
+	lineEnd        = byte(10) // newline
+	carriageReturn = byte(13)
+	tabChar        = byte(9)
+)
+
+func isSep(c byte) bool { return c == ' ' || c == tabChar }
+
+// nextField returns the next space-separated token of b at or after pos, and the position after it.
+func nextField(b []byte, pos int) ([]byte, int) {
+	for pos < len(b) && isSep(b[pos]) {
+		pos++
+	}
+	start := pos
+	for pos < len(b) && !isSep(b[pos]) && b[pos] != lineEnd && b[pos] != carriageReturn {
+		pos++
+	}
+	return b[start:pos], pos
+}
+
+// parseHexInt parses a short hex number (a port) without allocating.
+func parseHexInt(b []byte) (int, bool) {
+	if len(b) == 0 || len(b) > 8 {
+		return 0, false
+	}
+	n := 0
+	for _, c := range b {
+		var d int
+		switch {
+		case c >= '0' && c <= '9':
+			d = int(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = int(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = int(c-'A') + 10
+		default:
+			return 0, false
+		}
+		n = n<<4 | d
+	}
+	return n, true
 }
 
 // GetConnections returns the current rolling-window union set as a slice.

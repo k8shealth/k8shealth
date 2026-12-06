@@ -212,10 +212,28 @@ var (
 	failLogOnce sync.Once
 	failLogFile *os.File
 	failLogOff  bool
+	failLogPath string
+	failLogSize int64
+	failLogMax  int64 = 1 << 20 // bytes; the file is rotated to <path>.1 when it would grow past this
+	failLogDups       = map[string]*failDup{}
 )
+
+const (
+	// failLogDupWindow: an identical line is written once per window, with a count of the repeats it swallowed.
+	failLogDupWindow = 10 * time.Minute
+	failLogDupMax    = 512 // distinct recent lines remembered; the table is reset when it fills
+)
+
+type failDup struct {
+	last       time.Time
+	suppressed int
+}
 
 // failLogOpen runs once: opens path from HEALTH_AGENT_FAIL_LOG (default /tmp/health-agent-failures.log),
 // or sets failLogOff when HEALTH_AGENT_FAIL_LOG=off (or -, none, false, 0) or open fails.
+// HEALTH_AGENT_FAIL_LOG_MAX_KB (default 1024) caps the file; one previous file (<path>.1) is kept, so the log never
+// takes more than twice that. Before, the file only ever grew: 23-42 MB after a few weeks in prod, all of it charged
+// to the pod as page cache.
 func failLogOpen() {
 	p := strings.TrimSpace(os.Getenv("HEALTH_AGENT_FAIL_LOG"))
 	if p == "" {
@@ -226,25 +244,76 @@ func failLogOpen() {
 		failLogOff = true
 		return
 	}
+	if v := strings.TrimSpace(os.Getenv("HEALTH_AGENT_FAIL_LOG_MAX_KB")); v != "" {
+		if kb, err := strconv.Atoi(v); err == nil && kb >= 16 {
+			failLogMax = int64(kb) << 10
+		}
+	}
+	failLogPath = p
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		failLogOff = true
 		return
 	}
+	if st, err := f.Stat(); err == nil {
+		failLogSize = st.Size()
+	}
 	failLogFile = f
+}
+
+// rotateFailLogLocked moves the full file to <path>.1 (replacing the older one) and starts a fresh file.
+func rotateFailLogLocked() {
+	if failLogFile != nil {
+		failLogFile.Close()
+		failLogFile = nil
+	}
+	_ = os.Remove(failLogPath + ".1")
+	_ = os.Rename(failLogPath, failLogPath+".1")
+	f, err := os.OpenFile(failLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		failLogOff = true
+		return
+	}
+	failLogFile = f
+	failLogSize = 0
 }
 
 // WriteFailLogf appends one UTC timestamped line to the fail log (when enabled). Safe for concurrent use.
 // Used for ERROR/WARN and for health check failures independent of HEALTH_AGENT_LOG_LEVEL.
+// The same line is written at most once per failLogDupWindow (followed by how many repeats it covered), and the file
+// is size-capped, so a check or a peer that fails every few seconds cannot fill it.
 func WriteFailLogf(format string, args ...interface{}) {
 	failLogOnce.Do(failLogOpen)
-	if failLogOff || failLogFile == nil {
+	if failLogOff {
 		return
 	}
-	line := fmt.Sprintf("%s %s\n", time.Now().UTC().Format(time.RFC3339), fmt.Sprintf(format, args...))
+	raw := fmt.Sprintf(format, args...)
+	msg := raw
+	now := time.Now()
 	failLogMu.Lock()
 	defer failLogMu.Unlock()
-	_, _ = failLogFile.WriteString(line)
+	if failLogFile == nil {
+		return
+	}
+	if d, ok := failLogDups[raw]; ok && now.Sub(d.last) < failLogDupWindow {
+		d.suppressed++
+		return
+	} else if ok && d.suppressed > 0 {
+		msg += fmt.Sprintf(" (same line repeated %d more times in the last %s)", d.suppressed, now.Sub(d.last).Round(time.Second))
+	}
+	if len(failLogDups) >= failLogDupMax {
+		failLogDups = map[string]*failDup{}
+	}
+	failLogDups[raw] = &failDup{last: now}
+	line := fmt.Sprintf("%s %s%c", now.UTC().Format(time.RFC3339), msg, rune(10))
+	if failLogSize+int64(len(line)) > failLogMax {
+		rotateFailLogLocked()
+		if failLogFile == nil {
+			return
+		}
+	}
+	n, _ := failLogFile.WriteString(line)
+	failLogSize += int64(n)
 }
 
 // LogErrorf logs operational failures.

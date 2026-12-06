@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	stdsync "sync"
 	"time"
 
 	"github.com/fx/health-agent-go/config"
@@ -136,7 +137,7 @@ func runManagerOnceWithScanner(cfg *config.Config, reg *registry.Registry, clien
 
 	// Fetch pending tests from manager: run for our pod from our deployment and from any additional deployments (e.g. help when running one agent locally).
 	// No scriptPayloads gate so local agent+manager can run http/mysql pending tests without TestScript.
-	pendingDeployments := buildPendingTestDeployments(deployment, reg, cfg.AdditionalPendingTestDeployments)
+	pendingDeployments := buildPendingTestDeployments(deployment, podName, reg, cfg.AdditionalPendingTestDeployments)
 	for _, d := range pendingDeployments {
 		if d != "" {
 			fetchAndRunPendingTests(base, d, podName, reg, client)
@@ -213,7 +214,7 @@ func runManagerOnceWithScanner(cfg *config.Config, reg *registry.Registry, clien
 		callbackURL += "?deployment=" + url.QueryEscape(deployment)
 	}
 	body, _ := json.Marshal(payload)
-	req, err := http.NewRequest(http.MethodPost, callbackURL, strings.NewReader(string(body)))
+	req, err := http.NewRequest(http.MethodPost, callbackURL, bytes.NewReader(body))
 	if err != nil {
 			config.LogErrorf("Manager sync: failed to build request: %v", err)
 	} else {
@@ -277,6 +278,11 @@ func runManagerOnceWithScanner(cfg *config.Config, reg *registry.Registry, clien
 	}
 	for _, deployment := range deployments {
 		if deployment == "" {
+			continue
+		}
+		// Only this pod's own deployment feeds what the agent sends. The other deployments are fetched just to label
+		// peers' checks on the local /status page, so once a minute is plenty (every cycle was ~55 requests per agent).
+		if deployment != reg.EffectiveDeployment() && !otherDeploymentDue(deployment, time.Now()) {
 			continue
 		}
 		inactiveURL := base + "/api/deployment-health-checks?deploymentName=" + url.QueryEscape(deployment)
@@ -438,8 +444,14 @@ func fetchManagerHealthChecks(base, deployment string, reg *registry.Registry, c
 	}
 }
 
-// buildPendingTestDeployments returns deployment names to ask for pending tests: our deployment, cluster deployments, and ADDITIONAL_PENDING_TEST_DEPLOYMENTS (e.g. "help" for local dev).
-func buildPendingTestDeployments(ourDeployment string, reg *registry.Registry, additionalEnv string) []string {
+// buildPendingTestDeployments returns the deployment names to ask for pending tests: our own, the deployment the cluster
+// object lists THIS pod under (in case the manager names it differently from the agent), and
+// ADDITIONAL_PENDING_TEST_DEPLOYMENTS (e.g. "help" for local dev).
+//
+// A pending test is only ever run when it names this pod (fetchAndRunPendingTests skips the rest), so asking for the
+// tests of every other deployment in the cluster could never produce work. It did cost one request per deployment on
+// every cycle: 55 extra requests every 5 s from each of 68 agents on one namespace, ~750 requests per second at the manager.
+func buildPendingTestDeployments(ourDeployment, myPod string, reg *registry.Registry, additionalEnv string) []string {
 	seen := make(map[string]struct{})
 	var out []string
 	add := func(d string) {
@@ -454,9 +466,11 @@ func buildPendingTestDeployments(ourDeployment string, reg *registry.Registry, a
 	}
 	add(ourDeployment)
 	co := reg.GetClusterObject()
-	if co != nil && co.Deployments != nil {
-		for d := range co.Deployments {
-			add(d)
+	if co != nil && co.Deployments != nil && myPod != "" {
+		for d, dep := range co.Deployments {
+			if _, mine := dep.Pods[myPod]; mine {
+				add(d)
+			}
 		}
 	}
 	for _, d := range strings.Split(additionalEnv, ",") {
@@ -807,6 +821,25 @@ func checkCanonicalKeys(h models.HealthCheck) []string {
 }
 
 // buildInactiveCheckKeys builds canonical keys for checks where active == false (same as Java).
+// otherDeploymentsEvery is how often the check list of a deployment other than our own is refreshed.
+const otherDeploymentsEvery = time.Minute
+
+var (
+	otherFetchMu stdsync.Mutex
+	otherFetched = map[string]time.Time{}
+)
+
+// otherDeploymentDue reports whether a foreign deployment's check list is due, and marks it fetched when it is.
+func otherDeploymentDue(deployment string, now time.Time) bool {
+	otherFetchMu.Lock()
+	defer otherFetchMu.Unlock()
+	if last, ok := otherFetched[deployment]; ok && now.Sub(last) < otherDeploymentsEvery {
+		return false
+	}
+	otherFetched[deployment] = now
+	return true
+}
+
 func buildInactiveCheckKeys(dbChecks []map[string]interface{}) []string {
 	var keys []string
 	for _, c := range dbChecks {

@@ -14,12 +14,72 @@ import (
 	"github.com/fx/health-agent-go/registry"
 )
 
+// peerTimeout bounds one POST to a peer. Peers are pods of the same namespace, so a healthy one answers in
+// milliseconds; waiting 10 s for each silent one stalled the whole round (and every other peer behind it).
+const peerTimeout = 3 * time.Second
+
+// Peers that do not answer are skipped for a growing pause (30 s, 1 min, 2 min ... at most 5 min) instead of being
+// retried, and logged again, on every round. On a real namespace two such peers produced ~10,000 identical
+// log lines each over three days on every agent.
+const (
+	peerBackoffFirst = 30 * time.Second
+	peerBackoffMax   = 5 * time.Minute
+)
+
+type peerState struct {
+	fails   int
+	retryAt time.Time
+}
+
+// peerBackoff is only touched by the single RunAgentSync goroutine.
+var peerBackoff = map[string]*peerState{}
+
+// peerShouldSkip reports whether the peer is still inside its pause.
+func peerShouldSkip(u string, now time.Time) bool {
+	st := peerBackoff[u]
+	return st != nil && now.Before(st.retryAt)
+}
+
+// peerFailed starts or lengthens the pause and returns how many times in a row the peer has failed.
+func peerFailed(u string, now time.Time) int {
+	st := peerBackoff[u]
+	if st == nil {
+		st = &peerState{}
+		peerBackoff[u] = st
+	}
+	st.fails++
+	pause := peerBackoffFirst << (st.fails - 1)
+	if pause > peerBackoffMax || pause <= 0 {
+		pause = peerBackoffMax
+	}
+	st.retryAt = now.Add(pause)
+	return st.fails
+}
+
+func peerOK(u string) { delete(peerBackoff, u) }
+
+// forgetPeersNotIn drops pause records of peers that are no longer in the list (pod gone).
+func forgetPeersNotIn(urls []string) {
+	if len(peerBackoff) == 0 {
+		return
+	}
+	keep := make(map[string]struct{}, len(urls))
+	for _, u := range urls {
+		keep[u] = struct{}{}
+	}
+	for u := range peerBackoff {
+		if _, ok := keep[u]; !ok {
+			delete(peerBackoff, u)
+		}
+	}
+}
+
 // RunAgentSync runs the agent-to-agent sync: POST own payload to each peer. Sleep interval respects manager settings (updated when manager sync fetches).
 func RunAgentSync(cfg *config.Config, reg *registry.Registry, intervals *Intervals) {
 	if intervals == nil {
 		intervals = NewIntervals()
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: peerTimeout}
 	for {
 		runAgentOnce(cfg, reg, client)
 		time.Sleep(intervals.GetAgentInterval())
@@ -38,7 +98,8 @@ func runAgentOnce(cfg *config.Config, reg *registry.Registry, client *http.Clien
 		MemoryUsageBytes:   AgentProcessMemorySys(),
 		ScriptPayloads:     reg.GetOwnScriptPayloads(),
 		HealthBaseChecks:   reg.GetOwnHealthBaseChecks(),
-		ClusterObject:      reg.GetClusterObject(),
+		// No ClusterObject: it is ~125 KB of the ~130 KB a peer message used to be, every peer got it from this pod
+		// every few seconds, and the manager already returns it to each agent on every callback.
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -47,7 +108,11 @@ func runAgentOnce(cfg *config.Config, reg *registry.Registry, client *http.Clien
 	}
 		config.LogDebugf("AgentSync: payload %d bytes", len(body))
 	peerURLs := getPeerSyncURLs(cfg)
+	forgetPeersNotIn(peerURLs)
 	for _, u := range peerURLs {
+		if peerShouldSkip(u, time.Now()) {
+			continue
+		}
 		req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(body))
 		if err != nil {
 			continue
@@ -56,10 +121,13 @@ func runAgentOnce(cfg *config.Config, reg *registry.Registry, client *http.Clien
 			config.LogDebugf("Syncing with peer: %s", u)
 		resp, err := client.Do(req)
 		if err != nil {
-				config.LogErrorf("Agent sync to %s: %v", u, err)
+			if n := peerFailed(u, time.Now()); n == 1 {
+				config.LogErrorf("Agent sync to %s: %v (pausing this peer, retry with growing delay)", u, err)
+			}
 			continue
 		}
 		resp.Body.Close()
+		peerOK(u)
 	}
 }
 

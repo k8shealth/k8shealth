@@ -85,6 +85,7 @@ func (s *Server) register(mux *http.ServeMux) {
 	mux.HandleFunc("/health", method("GET", s.handleHealth))
 	mux.HandleFunc("/api/sync", method("POST", s.handleSync))
 	// Everything else is for the in-pod script and for debugging via kubectl exec/port-forward: loopback only.
+	registerDebugRoutes(mux)
 	mux.HandleFunc("/api/script-config", localOnly(method("GET", s.handleScriptConfig)))
 	mux.HandleFunc("/api/script-callback", localOnly(method("POST", s.handleScriptCallback)))
 	mux.HandleFunc("/api/software-probes", localOnly(method("GET", s.handleSoftwareProbes)))
@@ -236,8 +237,19 @@ func managerBaseURL(raw string) string {
 	return strings.TrimSuffix(u.String(), "/")
 }
 
+// peerSyncPayload is what handleSync reads from a peer. It has no ClusterObject on purpose: the manager hands every
+// agent the cluster object in each callback response, while older peers still send their copy (~125 KB, 97% of the
+// message). Leaving the field out makes the decoder skip those bytes instead of building a second copy of the
+// cluster in memory for every peer message.
+type peerSyncPayload struct {
+	PodName          string                                    `json:"podName"`
+	DeploymentName   string                                    `json:"deploymentName"`
+	ScriptPayloads   map[string]map[string]models.ScriptPayload `json:"scriptPayloads"`
+	HealthBaseChecks map[string]map[string][]models.HealthCheck `json:"healthBaseChecks"`
+}
+
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
-	var payload models.AgentPayload
+	var payload peerSyncPayload
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20)).Decode(&payload); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -248,6 +260,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+	s.Registry.TouchPeer(payload.PodName)
 	if payload.DeploymentName != "" {
 		s.Registry.SetDeploymentForPod(payload.PodName, payload.DeploymentName)
 	}
@@ -266,11 +279,8 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 			config.LogDebugf("Sync: replaced health checks for peer pod %s (%d checks)", payload.PodName, n)
 		}
 	}
-	// Apply cluster object from peer so all agents show same pod list on /status (canonical list propagates without waiting for manager callback)
-	if payload.ClusterObject != nil && payload.ClusterObject.Deployments != nil && len(payload.ClusterObject.Deployments) > 0 {
-		s.Registry.SetClusterObject(payload.ClusterObject)
-		config.LogDebugf("Sync: updated cluster object from peer %s (%d deployments)", payload.PodName, len(payload.ClusterObject.Deployments))
-	}
+	// A peer that stopped talking (pod replaced, scaled down) is dropped after a while so its data does not pile up.
+	s.Registry.PruneStalePeers(registry.PeerMaxAge)
 	w.WriteHeader(http.StatusOK)
 }
 

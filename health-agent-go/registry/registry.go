@@ -4,6 +4,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/fx/health-agent-go/config"
 	"github.com/fx/health-agent-go/models"
@@ -59,6 +60,9 @@ type Registry struct {
 	// actionLogs is a ring buffer of action invocation results to be drained
 	// and sent in the next AgentPayload callback to the manager.
 	actionLogs []models.ActionLogEntry
+	// peerSeen: when each peer pod last sent a sync (see TouchPeer / PruneStalePeers). Only peers are tracked.
+	peerSeen  map[string]time.Time
+	lastPrune time.Time
 }
 
 type pendingTestPathEntry struct {
@@ -106,6 +110,7 @@ func New(cfg *config.Config) *Registry {
 		pendingTestPaths:              make(map[string]*pendingTestPathEntry),
 		scriptDerivedCheckKeys:        make(map[string]map[string]map[string]struct{}),
 		springDatasources:             make(map[string]map[string][]models.SpringDatasource),
+		peerSeen:                      make(map[string]time.Time),
 	}
 }
 
@@ -536,6 +541,43 @@ func (r *Registry) ReplaceScriptPayloadsForPod(pod string, containerMap map[stri
 	r.scriptPayloads[pod] = make(map[string]models.ScriptPayload)
 	for c, p := range containerMap {
 		r.scriptPayloads[pod][c] = p
+	}
+}
+
+// PeerMaxAge is how long a peer pod may stay silent before its data is dropped. Peers sync every few seconds
+// (at most every 5 minutes with the slowest manager setting), so half an hour only ever removes pods that are gone.
+const PeerMaxAge = 30 * time.Minute
+
+// TouchPeer records that the peer pod just synced.
+func (r *Registry) TouchPeer(pod string) {
+	if pod == "" {
+		return
+	}
+	r.mu.Lock()
+	r.peerSeen[pod] = time.Now()
+	r.mu.Unlock()
+}
+
+// PruneStalePeers drops everything held for peer pods that have not synced for maxAge: before this, a pod replaced by
+// a rollout stayed in the agent for as long as the agent lived (19 to 31 dead pods after a week on a busy namespace).
+// This pod's own entries are never touched. Runs at most once a minute.
+func (r *Registry) PruneStalePeers(maxAge time.Duration) {
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now.Sub(r.lastPrune) < time.Minute {
+		return
+	}
+	r.lastPrune = now
+	own := r.effectivePodNameLocked()
+	for pod, seen := range r.peerSeen {
+		if pod == own || pod == r.cfg.PodName || now.Sub(seen) < maxAge {
+			continue
+		}
+		delete(r.peerSeen, pod)
+		delete(r.healthBaseChecks, pod)
+		delete(r.scriptPayloads, pod)
+		delete(r.podToDeployment, pod)
 	}
 }
 

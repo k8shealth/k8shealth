@@ -35,6 +35,9 @@ type AgentPayload struct {
 	// Capabilities lists optional protocol features this agent supports ("envRefs": UI tests that reference
 	// environment variables). The manager only uses a feature on agents that announce it; older agents omit the field.
 	Capabilities       []string                            `json:"capabilities,omitempty"`
+	// StartedAt is when this agent process started (RFC 3339). An in-place self-update starts a new process, so it
+	// restarts the agent's uptime without the pod or container restarting. Older agents omit it.
+	StartedAt          string                              `json:"startedAt,omitempty"`
     MemoryUsageBytes   int64                               `json:"memoryUsageBytes,omitempty"`
 	// ManagerRttMs is the TCP 3-way-handshake round-trip time (milliseconds) to the
 	// health-manager host, measured by the agent immediately before each callback POST.
@@ -203,8 +206,15 @@ type ClusterObject struct {
 
 // DeploymentObj minimal for ClusterObject (manager callback response). Pods keyed by pod name so /status can show same list on every agent.
 type DeploymentObj struct {
-	Name string                 `json:"name"`
-	Pods map[string]interface{} `json:"pods"`
+	Name string            `json:"name"`
+	Pods map[string]PodObj `json:"pods"`
+}
+
+// PodObj is the part of a pod's entry in the cluster object that the agent uses (uptime on /status). The manager sends
+// much more per pod (containers, usage, mounts: ~125 KB for a namespace), and decoding all of it into generic maps
+// every few seconds made most of the agent's allocation churn; fields not listed here are skipped by the decoder.
+type PodObj struct {
+	StartTime string `json:"startTime,omitempty"`
 }
 
 // HC checks config: HC_CHECKS_JSON is a JSON array of JsonCheck.

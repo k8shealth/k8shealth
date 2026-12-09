@@ -57,9 +57,9 @@ func TestForgetPeersNotIn(t *testing.T) {
 func clusterWith(deps map[string][]string) *models.ClusterObject {
 	co := &models.ClusterObject{Deployments: map[string]models.DeploymentObj{}}
 	for d, pods := range deps {
-		p := map[string]interface{}{}
+		p := map[string]models.PodObj{}
 		for _, n := range pods {
-			p[n] = struct{}{}
+			p[n] = models.PodObj{}
 		}
 		co.Deployments[d] = models.DeploymentObj{Name: d, Pods: p}
 	}

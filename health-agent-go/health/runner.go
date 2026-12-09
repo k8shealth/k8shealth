@@ -2,7 +2,6 @@ package health
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -431,17 +430,7 @@ func endpointKey(c ResolvedCheck) string {
 	return ""
 }
 
-func envMap() map[string]string {
-	env := make(map[string]string)
-	for _, e := range os.Environ() {
-		i := strings.Index(e, "=")
-		if i <= 0 {
-			continue
-		}
-		env[e[:i]] = e[i+1:]
-	}
-	return env
-}
+func envMap() map[string]string { return processEnv() }
 
 // mysqlHostPort returns the lower-cased host:port of a mysql:// or jdbc:mysql:// URL (default port 3306).
 func mysqlHostPort(u string) string {

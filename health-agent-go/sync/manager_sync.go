@@ -3,6 +3,7 @@ package sync
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"github.com/fx/health-agent-go/health"
 	"github.com/fx/health-agent-go/models"
 	"github.com/fx/health-agent-go/registry"
+	"github.com/fx/health-agent-go/update"
 )
 
 // pendingTestPollInterval is how often the agent polls for pending tests between main sync cycles.
@@ -159,7 +161,8 @@ func runManagerOnceWithScanner(cfg *config.Config, reg *registry.Registry, clien
 		PodName:            podName,
 		DeploymentName:     deployment,
 		Version:            cfg.AgentVersion,
-		Capabilities:       []string{health.CapabilityEnvRefs},
+		StartedAt:          update.StartedAt.UTC().Format(time.RFC3339),
+		Capabilities:      append([]string{health.CapabilityEnvRefs}, update.Capabilities()...),
 		MemoryUsageBytes:   AgentProcessMemorySys(),
 		// Include the RTT measured on the previous callback cycle so the manager can
 		// track agent-to-manager network latency per pod.  Zero on the very first call.
@@ -242,9 +245,12 @@ func runManagerOnceWithScanner(cfg *config.Config, reg *registry.Registry, clien
 			bufferPayload(payload)
 		} else {
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				var co models.ClusterObject
-				if json.NewDecoder(resp.Body).Decode(&co) == nil {
-					reg.SetClusterObject(&co)
+				// The manager asks this pod to run another agent build: fetch, verify and switch in place.
+				if want := resp.Header.Get("X-Agent-Update"); want != "" {
+					update.Maybe(base, podName, cfg.AgentVersion, want)
+				}
+				if co, ok := decodeClusterObject(resp.Body); ok {
+					reg.SetClusterObject(co)
 				}
 				// Replay any payloads buffered during manager downtime.
 				buffered := drainBuffer()
@@ -821,6 +827,27 @@ func checkCanonicalKeys(h models.HealthCheck) []string {
 }
 
 // buildInactiveCheckKeys builds canonical keys for checks where active == false (same as Java).
+// clusterBuf is reused for every callback response. A json.Decoder grows its own buffer from scratch on each call
+// (several copies of a ~125 KB body, every 5 s); reading into one retained buffer and unmarshalling from it does not.
+var clusterBuf bytes.Buffer
+
+const maxClusterBody = 32 << 20
+
+func decodeClusterObject(body io.Reader) (*models.ClusterObject, bool) {
+	clusterBuf.Reset()
+	if _, err := clusterBuf.ReadFrom(io.LimitReader(body, maxClusterBody)); err != nil {
+		return nil, false
+	}
+	var co models.ClusterObject
+	if json.Unmarshal(clusterBuf.Bytes(), &co) != nil {
+		return nil, false
+	}
+	if clusterBuf.Cap() > 2<<20 { // a one-off huge response must not stay allocated
+		clusterBuf = bytes.Buffer{}
+	}
+	return &co, true
+}
+
 // otherDeploymentsEvery is how often the check list of a deployment other than our own is refreshed.
 const otherDeploymentsEvery = time.Minute
 

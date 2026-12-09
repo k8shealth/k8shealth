@@ -2,7 +2,6 @@ package health
 
 import (
 	"encoding/json"
-	"os"
 	"strings"
 
 	"github.com/fx/health-agent-go/models"
@@ -174,15 +173,7 @@ func buildMysqlURL(hostPort, db string) string {
 
 // Load loads from os.Environ() (key=value) into a map and calls LoadFromEnv.
 func Load() ([]ResolvedCheck, error) {
-	env := make(map[string]string)
-	for _, e := range os.Environ() {
-		i := strings.Index(e, "=")
-		if i <= 0 {
-			continue
-		}
-		env[e[:i]] = e[i+1:]
-	}
-	return LoadFromEnv(env)
+	return LoadFromEnv(processEnv())
 }
 
 // ResolveManagerChecks converts manager DB checks (from GET /api/deployment-health-checks/yaml) to resolved checks using env. Same shape as HC_CHECKS_JSON.

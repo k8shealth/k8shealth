@@ -10,16 +10,26 @@
 package main
 
 import (
+	"fmt"
 	"log"
+	"os"
+	"runtime"
 
 	"github.com/fx/health-agent-go/config"
 	"github.com/fx/health-agent-go/health"
 	"github.com/fx/health-agent-go/registry"
 	"github.com/fx/health-agent-go/server"
 	"github.com/fx/health-agent-go/sync"
+	"github.com/fx/health-agent-go/update"
 )
 
 func main() {
+	// A downloaded build is run once like this before it replaces the running agent (see package update).
+	if len(os.Args) > 1 && os.Args[1] == update.SelftestFlag {
+		fmt.Println("k8shealth-agent-ok " + config.Load().AgentVersion)
+		return
+	}
+	go update.Cleanup() // older builds left behind by an in-place update
 	cfg := config.Load()
 	reg := registry.New(cfg)
 
@@ -72,4 +82,18 @@ func main() {
 	go health.RunHealthChecks(cfg, reg)
 
 	select {}
+}
+
+// init trims the Go runtime's own footprint, which is most of what a sidecar this small uses:
+//   - at most 2 worker threads unless GOMAXPROCS is set (the node has 16 visible CPUs, the pod is limited to half
+//     of one, so more threads only means more stacks and per-thread caches);
+//   - no allocation profiling unless HEALTH_AGENT_MEMPROFILE=1 (its bookkeeping table alone is ~1.5 MB of RSS);
+//     /debug/memstats still works without it.
+func init() {
+	if os.Getenv("GOMAXPROCS") == "" && runtime.NumCPU() > 2 {
+		runtime.GOMAXPROCS(2)
+	}
+	if os.Getenv("HEALTH_AGENT_MEMPROFILE") != "1" {
+		runtime.MemProfileRate = 0
+	}
 }

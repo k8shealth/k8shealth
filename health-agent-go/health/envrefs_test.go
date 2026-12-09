@@ -23,6 +23,7 @@ func checksOf(reg *registry.Registry) map[string]models.HealthCheck {
 func runChecks(t *testing.T, reg *registry.Registry) {
 	t.Helper()
 	t.Setenv("HC_CHECKS_JSON", "")
+	resetProcessEnv()
 	t.Setenv("HEALTH_AGENT_HC_CHECKS_JSON", "")
 	runOnce(&config.Config{}, reg, map[string]time.Time{}, map[string]bool{}, map[string]int{})
 }
@@ -77,6 +78,7 @@ func TestRunner_ResultOfUnsetVarDisappearsWhenVarIsSet(t *testing.T) {
 	}
 
 	t.Setenv("HM_T_URL", "http://127.0.0.1:1/health") // nothing listens: the check now really runs and fails to connect
+	resetProcessEnv()
 	runChecks(t, reg)
 
 	var n int

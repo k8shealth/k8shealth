@@ -19,7 +19,7 @@ trap '' HUP
 #   SCRIPT_VERSION="script-<12 hex>" = first 12 chars of SHA-256(agent.sh body with this line removed).
 #   Same script body -> same hash. Go-only rebuilds leave agent.sh unchanged -> same SCRIPT_VERSION.
 # -----------------------------
-SCRIPT_VERSION="1.0.178"
+SCRIPT_VERSION="1.0.179"
 
 # -----------------------------
 # Config / defaults
@@ -688,6 +688,61 @@ wait_next_run() {
   done
 }
 # -----------------------------
+# Self-update. The health-agent in this pod carries the script that goes with it (GET /api/agent-script, plus
+# /api/agent-script/version = "<version> <sha256>"). So an in-place agent update, or a roll back to the image's
+# build, moves this script to the matching version without a pod restart. Nothing is switched unless the file
+# arrived intact (sha256), is syntactically valid (sh -n) and declares exactly the version the agent announced,
+# so a bad answer can never make the script loop or replace itself with something else. The agent answers
+# "no update" when HEALTH_AGENT_AUTOUPDATE=off, and then this does nothing.
+# -----------------------------
+SU_LAST_TS=0
+SU_INTERVAL="${SELF_UPDATE_INTERVAL:-300}"
+
+self_update_check() {
+  command -v sha256sum >/dev/null 2>&1 || return 0
+  _su_now="$(date +%s 2>/dev/null || echo 0)"
+  case "$_su_now" in ''|*[!0-9]*) return 0 ;; esac
+  [ $((_su_now - SU_LAST_TS)) -ge "$SU_INTERVAL" ] || return 0
+  SU_LAST_TS="$_su_now"
+
+  _su_info="$(agent_get "${AGENT_URL}/api/agent-script/version" 5 2>/dev/null || true)"
+  _su_ver="$(printf '%s' "$_su_info" | awk 'NR==1{print $1}')"
+  _su_sum="$(printf '%s' "$_su_info" | awk 'NR==1{print $2}')"
+  [ -n "$_su_ver" ] && [ -n "$_su_sum" ] || return 0
+  case "$_su_ver" in *[!0-9A-Za-z._-]*) return 0 ;; esac
+  case "$_su_sum" in *[!0-9a-f]*) return 0 ;; esac
+  # Same version and same content: nothing to do. (Compare content too, so a script edited without a
+  # version bump still reaches the pods; the version stays a plain human-readable number.)
+  _su_own="$(sha256sum "$0" 2>/dev/null | awk '{print $1}')"
+  { [ "$_su_ver" != "$SCRIPT_VERSION" ] || [ "$_su_sum" != "$_su_own" ]; } || return 0
+
+  _su_file="/tmp/health-agent-${_su_ver}-$(printf '%s' "$_su_sum" | cut -c1-8).sh"
+  _su_part="${_su_file}.part"
+  agent_get "${AGENT_URL}/api/agent-script" 20 > "$_su_part" 2>/dev/null || true
+  _su_got="$(sha256sum "$_su_part" 2>/dev/null | awk '{print $1}')"
+  _su_size="$(wc -c < "$_su_part" 2>/dev/null | tr -d ' ' || echo 0)"
+  if [ "$_su_got" != "$_su_sum" ] || [ "${_su_size:-0}" -lt 1024 ] || [ "${_su_size:-0}" -gt 2097152 ]; then
+    rm -f "$_su_part"
+    log "script self-update to ${_su_ver} skipped: download did not match what the agent announced"
+    return 0
+  fi
+  if ! grep -q "^SCRIPT_VERSION=\"${_su_ver}\"\$" "$_su_part" 2>/dev/null || ! sh -n "$_su_part" 2>/dev/null; then
+    rm -f "$_su_part"
+    log "script self-update to ${_su_ver} skipped: the downloaded script is not valid"
+    return 0
+  fi
+  mv "$_su_part" "$_su_file" 2>/dev/null || { rm -f "$_su_part"; return 0; }
+  log "script self-update: ${SCRIPT_VERSION} -> ${_su_ver}"
+  exec sh "$_su_file"
+}
+
+# Drop scripts left behind by earlier self-updates (keep the one that is running).
+for _su_old in /tmp/health-agent-*.sh /tmp/health-agent-*.sh.part; do
+  [ -e "$_su_old" ] || continue
+  [ "$_su_old" = "$0" ] || rm -f "$_su_old" 2>/dev/null || true
+done
+
+# -----------------------------
 # Main
 # -----------------------------
 main_loop() {
@@ -700,6 +755,9 @@ main_loop() {
     fi
 
     build_urls
+
+    # Switch to the script that matches this pod's agent when it differs (checked every SU_INTERVAL s).
+    self_update_check
 
     RAW="$(agent_get "$SCRIPT_CONFIG_URL" 10)"
 

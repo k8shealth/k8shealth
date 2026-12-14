@@ -96,7 +96,7 @@ func runAgentOnce(cfg *config.Config, reg *registry.Registry, client *http.Clien
 		PodName:            reg.EffectivePodName(),
 		DeploymentName:     reg.EffectiveDeployment(),
 		MemoryUsageBytes:   AgentProcessMemorySys(),
-		ScriptPayloads:     reg.GetOwnScriptPayloads(),
+		ScriptPayloads:     ownScript,
 		HealthBaseChecks:   reg.GetOwnHealthBaseChecks(),
 		// No ClusterObject: it is ~125 KB of the ~130 KB a peer message used to be, every peer got it from this pod
 		// every few seconds, and the manager already returns it to each agent on every callback.

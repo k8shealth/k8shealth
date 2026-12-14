@@ -8,6 +8,7 @@ import (
 
 	"github.com/fx/health-agent-go/config"
 	"github.com/fx/health-agent-go/models"
+	"github.com/fx/health-agent-go/secretmask"
 )
 
 // Registry holds agent state (health checks, script payloads, inactive keys, pod->deployment).
@@ -695,7 +696,8 @@ func (r *Registry) GetScriptPayloads() map[string]map[string]models.ScriptPayloa
 	return r.scriptPayloads
 }
 
-// GetOwnScriptPayloads returns only this pod's script payloads, with merged fileAccessTargets (for manager/agent sync).
+// GetOwnScriptPayloads returns only this pod's script payloads, with merged fileAccessTargets and with secrets hidden, for
+// manager/agent sync. Do not use it for local work: it does not hold the real values.
 func (r *Registry) GetOwnScriptPayloads() map[string]map[string]models.ScriptPayload {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -737,7 +739,8 @@ func (r *Registry) GetOwnScriptPayloads() map[string]map[string]models.ScriptPay
 			}
 		}
 		combined.FileAccessTargets = combinedTargets
-		out[pod][c] = combined
+		// What leaves the pod is masked; the registry keeps the real values the agent itself needs (datasource checks, URL parsing).
+		out[pod][c] = secretmask.MaskPayload(combined)
 	}
 	return out
 }

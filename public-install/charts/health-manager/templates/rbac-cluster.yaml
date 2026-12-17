@@ -35,6 +35,10 @@ rules:
   - apiGroups: [metrics.k8s.io]
     resources: [nodes, pods]
     verbs: [get, list]
+  # The agent injection policy, read-only: the Agents list shows which agent version NEW pods get.
+  - apiGroups: [kyverno.io]
+    resources: [clusterpolicies]
+    verbs: [get, list]
   {{- if .Values.cluster.inCluster.rbac.calico }}
   # Calico host-firewall rules, used for the public-exposure check.
   - apiGroups: [crd.projectcalico.org]

@@ -93,8 +93,23 @@ func runRedisCheck(pod, container string, c ResolvedCheck, reg *registry.Registr
 	}
 
 	duration := int(time.Since(start).Milliseconds())
+	var access *models.AccessInfo
+	var load *models.LoadInfo
+	if passed && (c.User != "" || c.Pass != "") {
+		access = accessFor("redis|"+hostPort+"|"+c.User, func() *models.AccessInfo {
+			return readRedisAccess(hostPort, c.User, c.Pass, timeoutDur)
+		})
+	}
+	if passed {
+		load = loadFor("redis|"+hostPort+"|"+c.User, func() *models.LoadInfo {
+			return readRedisLoad(hostPort, c.User, c.Pass, timeoutDur)
+		})
+	}
 	h := models.HealthCheck{
 		Type:           "redis",
+		User:           c.User,
+		Access:         access,
+		Load:           load,
 		Name:           c.Name,
 		Passed:         passed,
 		Duration:       duration,

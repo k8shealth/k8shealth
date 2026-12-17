@@ -39,7 +39,11 @@ type ConnectionScanner struct {
 	// Reused by every scan so the once-a-second pass over the kernel tables allocates next to nothing
 	// (a pod with 2,400 sockets used to create ~1.3 MB of garbage per second just parsing them).
 	rd   *bufio.Reader
-	seen map[connKey]struct{}
+	seen map[connKey]int32 // sockets per key in the current scan
+
+	// Sockets per remote "ip:port" now and the highest over the last sockWindow minutes (see sockets.go).
+	socks  map[string]*sockStat
+	scanNo uint32
 }
 
 // NewConnectionScanner returns a new ConnectionScanner.
@@ -47,7 +51,8 @@ func NewConnectionScanner() *ConnectionScanner {
 	return &ConnectionScanner{
 		connections: make(map[connKey]*connEntry),
 		rd:          bufio.NewReaderSize(nil, 32*1024),
-		seen:        make(map[connKey]struct{}),
+		seen:        make(map[connKey]int32),
+		socks:       make(map[string]*sockStat),
 	}
 }
 
@@ -98,8 +103,10 @@ type connKey struct {
 // The tables are parsed as bytes: the cheap tests (ESTABLISHED, remote port below the skip range) run first and
 // a string is built only for the few sockets that survive them. On a pod whose remote ports are almost all
 // ephemeral (every inbound client) that is nearly every line, so nearly nothing is allocated.
-func (s *ConnectionScanner) scan() {
-	now := time.Now()
+func (s *ConnectionScanner) scan() { s.scanAt(time.Now()) }
+
+// scanAt is scan with the clock passed in (tests move it).
+func (s *ConnectionScanner) scanAt(now time.Time) {
 	clear(s.seen)
 	skipFrom := config.AgentSettings.GetConnSkipPortRangeFrom()
 
@@ -122,7 +129,9 @@ func (s *ConnectionScanner) scan() {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for k := range s.seen {
+	s.scanNo++
+	for k, n := range s.seen {
+		s.countSockets(k.remote, n, now)
 		if e, ok := s.connections[k]; ok {
 			e.lastSeen = now
 		} else {
@@ -136,6 +145,7 @@ func (s *ConnectionScanner) scan() {
 			delete(s.connections, k)
 		}
 	}
+	s.pruneSockets(now)
 }
 
 // readTable adds the sockets of one /proc/net/tcp{,6} table to s.seen.
@@ -203,7 +213,7 @@ func (s *ConnectionScanner) addRow(line []byte, isIPv6 bool, skipFrom int) {
 			localPort = p
 		}
 	}
-	s.seen[connKey{remote: ip + ":" + strconv.Itoa(remotePort), localPort: normalizeLocalPort(localPort)}] = struct{}{}
+	s.seen[connKey{remote: ip + ":" + strconv.Itoa(remotePort), localPort: normalizeLocalPort(localPort)}]++
 }
 
 const (

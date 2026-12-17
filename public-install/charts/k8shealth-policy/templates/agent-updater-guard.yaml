@@ -1,0 +1,86 @@
+{{- if .Values.updater.enabled }}
+{{- if .Values.kyverno.install }}
+{{- fail "updater.enabled needs Kyverno's CRDs to exist before this chart renders. Install Kyverno first, then run this chart with --set kyverno.install=false --set updater.enabled=true." }}
+{{- end }}
+{{- $sidecar := .Values.updater.sidecarContainer }}
+{{- $tools := .Values.updater.toolsInitContainer }}
+# Limits what the manager's updater service account can do to a pod: change the image of the sidecar container to an image
+# from the allowed repository, and nothing else. Pod updates cannot change much anyway; this closes the rest (labels,
+# annotations, other containers, the rest of the sidecar spec) and the repository.
+# Portable on purpose: it needs Kyverno only, so it works on clusters older than Kubernetes 1.30 (no ValidatingAdmissionPolicy).
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: k8shealth-restrict-agent-updater
+  labels:
+    app.kubernetes.io/part-of: k8shealth
+spec:
+  validationFailureAction: Enforce
+  background: false
+  failurePolicy: Fail
+  rules:
+    - name: updater-may-only-change-the-sidecar-image
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              operations: [UPDATE]
+            subjects:
+              - kind: ServiceAccount
+                name: {{ .Values.updater.serviceAccount.name | quote }}
+                namespace: {{ .Values.updater.serviceAccount.namespace | quote }}
+      validate:
+        message: >-
+          The k8shealth updater may only change the image of the {{ $sidecar }} container (and of the {{ $tools }} init container
+          that the injection keeps in step with it), and only to an image from {{ .Values.updater.allowedRepository }}.
+        deny:
+          conditions:
+            any:
+              # the new sidecar image must come from the allowed repository
+              - key: "{{ `{{` }} starts_with(request.object.spec.containers[?name == '{{ $sidecar }}'] | [0].image || '', '{{ .Values.updater.allowedRepository }}:') || starts_with(request.object.spec.containers[?name == '{{ $sidecar }}'] | [0].image || '', '{{ .Values.updater.allowedRepository }}@') {{ `}}` }}"
+                operator: NotEquals
+                value: true
+              # every other container is unchanged
+              - key: "{{ `{{` }} (request.object.spec.containers[?name != '{{ $sidecar }}']) == (request.oldObject.spec.containers[?name != '{{ $sidecar }}']) {{ `}}` }}"
+                operator: Equals
+                value: false
+              # the sidecar itself is unchanged apart from its image
+              - key: "{{ `{{` }} (merge(request.object.spec.containers[?name == '{{ $sidecar }}'] | [0], `{\"image\":\"\"}`)) == (merge(request.oldObject.spec.containers[?name == '{{ $sidecar }}'] | [0], `{\"image\":\"\"}`)) {{ `}}` }}"
+                operator: Equals
+                value: false
+              # the tools init container of the injection may only change its image, to an image from the allowed repository
+              - key: "{{ `{{` }} starts_with(request.object.spec.initContainers[?name == '{{ $tools }}'] | [0].image || '{{ .Values.updater.allowedRepository }}:', '{{ .Values.updater.allowedRepository }}:') || starts_with(request.object.spec.initContainers[?name == '{{ $tools }}'] | [0].image || '{{ .Values.updater.allowedRepository }}:', '{{ .Values.updater.allowedRepository }}@') {{ `}}` }}"
+                operator: NotEquals
+                value: true
+              - key: "{{ `{{` }} (request.object.spec.initContainers[?name != '{{ $tools }}'] || `[]`) == (request.oldObject.spec.initContainers[?name != '{{ $tools }}'] || `[]`) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (merge(request.object.spec.initContainers[?name == '{{ $tools }}'] | [0] || `{}`, `{\"image\":\"\"}`)) == (merge(request.oldObject.spec.initContainers[?name == '{{ $tools }}'] | [0] || `{}`, `{\"image\":\"\"}`)) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (request.object.spec.ephemeralContainers || `[]`) == (request.oldObject.spec.ephemeralContainers || `[]`) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (request.object.spec.tolerations || `[]`) == (request.oldObject.spec.tolerations || `[]`) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (request.object.spec.activeDeadlineSeconds || `0`) == (request.oldObject.spec.activeDeadlineSeconds || `0`) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (request.object.spec.terminationGracePeriodSeconds || `0`) == (request.oldObject.spec.terminationGracePeriodSeconds || `0`) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (request.object.metadata.labels || `{}`) == (request.oldObject.metadata.labels || `{}`) {{ `}}` }}"
+                operator: Equals
+                value: false
+              # annotations are unchanged, except the one Kyverno itself keeps for its image verification (the verifyImages policy writes it)
+              - key: "{{ `{{` }} (merge(request.object.metadata.annotations || `{}`, `{\"kyverno.io/verify-images\":\"\"}`)) == (merge(request.oldObject.metadata.annotations || `{}`, `{\"kyverno.io/verify-images\":\"\"}`)) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (request.object.metadata.finalizers || `[]`) == (request.oldObject.metadata.finalizers || `[]`) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (request.object.metadata.ownerReferences || `[]`) == (request.oldObject.metadata.ownerReferences || `[]`) {{ `}}` }}"
+                operator: Equals
+                value: false
+{{- end }}

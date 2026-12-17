@@ -68,10 +68,22 @@ func runPostgresCheck(pod, container string, c ResolvedCheck, reg *registry.Regi
 		}
 	}
 	duration := int(time.Since(start).Milliseconds())
+	var access *models.AccessInfo
+	var load *models.LoadInfo
+	if passed && c.User != "" {
+		access = accessFor("postgres|"+hostPort+"|"+c.User+"|"+c.Db, func() *models.AccessInfo {
+			return readPostgresAccess(hostPort, c.User, c.Pass, c.Db, timeoutDur)
+		})
+	}
+	if passed {
+		load = loadFor("postgres|"+hostPort+"|"+c.User+"|"+c.Db, func() *models.LoadInfo {
+			return readPostgresLoad(hostPort, c.User, c.Pass, c.Db, timeoutDur)
+		})
+	}
 	h := models.HealthCheck{
 		Type: "postgres", Name: c.Name, Passed: passed,
 		Duration: duration, Time: time.Now(), CheckStartedAt: start,
-		Host: hostPort, Response: message,
+		Host: hostPort, User: c.User, Db: c.Db, Access: access, Load: load, Response: message,
 	}
 	reg.AddHealthCheck(pod, container, "postgres", h)
 	return passed

@@ -1,6 +1,6 @@
 healthAgentSidecar:
   # Full image reference injected into labelled pods.
-  image: ghcr.io/k8shealth/health-agent:1.0.378
+  image: ghcr.io/k8shealth/health-agent:1.0.388
   # Label / annotation prefix: pods labelled <domain>/enabled=enabled get the agent. The manager reports this
   # value to the UI, so the onboarding command always matches the installed policy.
   domain: k8shealth.io
@@ -28,3 +28,27 @@ agentScript:
   install: true
 policyInstaller:
   image: registry.k8s.io/kubectl:v1.31.4
+
+# Admit the agent sidecar only when its image is signed with our cosign key. Off by default. Needs Kyverno already installed
+# (kyverno.install=false). Audit only reports unsigned images; Enforce rejects them. The same rule runs when the sidecar image
+# of a running pod is changed.
+verifyAgentImage:
+  enabled: false
+  mode: Audit            # Audit | Enforce
+  failurePolicy: Ignore  # Ignore = never block pods while Kyverno is unreachable; Fail = fail closed
+  repository: ghcr.io/k8shealth/health-agent
+  publicKey: ""          # PEM text of the cosign public key that signs the agent image
+  # Private registry only: names of read-only pull secrets in Kyverno's namespace that let Kyverno read the image and its signature.
+  # Public images (ghcr.io/k8shealth) need none.
+  registrySecrets: []
+
+# Lets the manager's service account update the sidecar image of running pods (the Update button, opt-in on the manager
+# chart with agentUpdate.enabled). This rule keeps that account from changing anything else. Needs Kyverno only.
+updater:
+  enabled: false
+  serviceAccount:
+    name: health-manager
+    namespace: k8shealth
+  sidecarContainer: zz-health-agent
+  toolsInitContainer: zz-health-tools   # init container of the injection that uses the same image; it follows the sidecar
+  allowedRepository: ghcr.io/k8shealth/health-agent

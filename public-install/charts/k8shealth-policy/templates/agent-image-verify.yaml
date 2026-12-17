@@ -1,0 +1,54 @@
+{{- if .Values.verifyAgentImage.enabled }}
+{{- if .Values.kyverno.install }}
+{{- fail "verifyAgentImage needs Kyverno's CRDs to exist before this chart renders. Install Kyverno first, then run this chart with --set kyverno.install=false --set verifyAgentImage.enabled=true." }}
+{{- end }}
+{{- if not .Values.verifyAgentImage.publicKey }}
+{{- fail "verifyAgentImage.publicKey is empty. Give it the cosign public key (PEM) that signs the agent image." }}
+{{- end }}
+# Admits the agent sidecar only when its image carries a cosign signature from our key. The cluster decides what runs;
+# the agent itself never downloads or runs code. Audit (default) only reports unsigned images; Enforce rejects them.
+# Applies on CREATE and on UPDATE, so changing the sidecar image on a running pod is checked as well.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: k8shealth-verify-agent-image
+  labels:
+    app.kubernetes.io/part-of: k8shealth
+spec:
+  validationFailureAction: {{ .Values.verifyAgentImage.mode }}
+  background: false
+  webhookTimeoutSeconds: 30
+  failurePolicy: {{ .Values.verifyAgentImage.failurePolicy }}
+  rules:
+    - name: verify-agent-image-signature
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              operations: [CREATE, UPDATE]
+      verifyImages:
+        - type: Cosign
+          imageReferences:
+            - {{ printf "%s*" .Values.verifyAgentImage.repository | quote }}
+          mutateDigest: false
+          verifyDigest: false
+          required: true
+{{- if .Values.verifyAgentImage.registrySecrets }}
+          # A private registry: pull secrets (type kubernetes.io/dockerconfigjson) that live in Kyverno's own namespace.
+          imageRegistryCredentials:
+            secrets:
+{{- range .Values.verifyAgentImage.registrySecrets }}
+              - {{ . | quote }}
+{{- end }}
+{{- end }}
+          attestors:
+            - count: 1
+              entries:
+                - keys:
+                    publicKeys: |-
+                      {{- .Values.verifyAgentImage.publicKey | trim | nindent +22 }}
+                    rekor:
+                      ignoreTlog: true
+                    ctlog:
+                      ignoreSCT: true
+{{- end }}

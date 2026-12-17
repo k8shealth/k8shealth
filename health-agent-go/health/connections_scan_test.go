@@ -151,3 +151,26 @@ func TestScanOfEphemeralSocketsAllocatesAlmostNothing(t *testing.T) {
 		t.Errorf("ephemeral remote ports must not be kept, got %d", len(s.connections))
 	}
 }
+
+// Sockets to well-known ports are the ones the scanner keeps; report what a scan of 3000 of them costs.
+func TestScanOfKeptSocketsAllocations(t *testing.T) {
+	const hdr = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode"
+	lines := []string{hdr}
+	for i := 0; i < 3000; i++ {
+		lines = append(lines, row(i, "0500000A:9C40", fmt.Sprintf("%02X00000A:0CEA", i%250+1), "01"))
+	}
+	p4 := filepath.Join(t.TempDir(), "tcp")
+	if err := os.WriteFile(p4, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	saved := procNetTCPFiles
+	procNetTCPFiles = []string{p4}
+	defer func() { procNetTCPFiles = saved }()
+	s := NewConnectionScanner()
+	s.scan()
+	allocs := testing.AllocsPerRun(20, s.scan)
+	t.Logf("ALLOCS_PER_SCAN_3000_KEPT=%.0f", allocs)
+	if allocs > 15003 {
+		t.Errorf("scan allocations rose: %.0f", allocs)
+	}
+}

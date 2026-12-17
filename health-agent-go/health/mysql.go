@@ -26,6 +26,8 @@ func runMySQLCheck(pod, container string, c ResolvedCheck, reg *registry.Registr
 	}
 	var passed bool
 	var message string
+	var access *models.AccessInfo
+	var load *models.LoadInfo
 	if err != nil {
 		message = "Open: " + err.Error()
 	} else {
@@ -37,6 +39,8 @@ func runMySQLCheck(pod, container string, c ResolvedCheck, reg *registry.Registr
 		} else {
 			passed = true
 			message = "Database connection successful"
+			access = accessFor("mysql|"+url+"|"+c.User, func() *models.AccessInfo { return readMySQLAccess(db, c.User) })
+			load = loadFor("mysql|"+url+"|"+c.User, func() *models.LoadInfo { return readMySQLLoad(db, c.User, hostPortOf(dsn)) })
 		}
 	}
 	duration := int(time.Since(start).Milliseconds())
@@ -50,6 +54,8 @@ func runMySQLCheck(pod, container string, c ResolvedCheck, reg *registry.Registr
 		URL:            url,
 		User:           c.User,
 		Db:             c.Db,
+		Access:         access,
+		Load:           load,
 		Response:       message,
 	}
 	reg.AddHealthCheck(pod, container, "mysql", h)
@@ -101,3 +107,12 @@ func buildMySQLDSN(user, pass, hostPort, db string, readTimeout, writeTimeout ti
 	return cfg.FormatDSN(), nil
 }
 
+
+// hostPortOf returns the host:port of a MySQL DSN ("" when it cannot be read).
+func hostPortOf(dsn string) string {
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return ""
+	}
+	return cfg.Addr
+}

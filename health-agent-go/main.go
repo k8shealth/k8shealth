@@ -10,7 +10,6 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"os"
 	"runtime"
@@ -20,16 +19,9 @@ import (
 	"github.com/fx/health-agent-go/registry"
 	"github.com/fx/health-agent-go/server"
 	"github.com/fx/health-agent-go/sync"
-	"github.com/fx/health-agent-go/update"
 )
 
 func main() {
-	// A downloaded build is run once like this before it replaces the running agent (see package update).
-	if len(os.Args) > 1 && os.Args[1] == update.SelftestFlag {
-		fmt.Println("k8shealth-agent-ok " + config.Load().AgentVersion)
-		return
-	}
-	go update.Cleanup() // older builds left behind by an in-place update
 	cfg := config.Load()
 	reg := registry.New(cfg)
 
@@ -60,6 +52,7 @@ func main() {
 	// /proc/net/tcp scanner: accumulates 24h union of outbound TCP connections.
 	// Runs only when /proc/net/tcp is available (Linux pods). No-op on Windows/local dev.
 	connScanner := health.NewConnectionScanner()
+	health.SetSocketScanner(connScanner)
 	go connScanner.Run()
 
 	// Infrastructure software fingerprint (Apache/nginx/Tomcat/Jetty/HAProxy/MySQL/Redis...) of this pod,

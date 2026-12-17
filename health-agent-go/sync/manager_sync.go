@@ -15,7 +15,6 @@ import (
 	"github.com/fx/health-agent-go/health"
 	"github.com/fx/health-agent-go/models"
 	"github.com/fx/health-agent-go/registry"
-	"github.com/fx/health-agent-go/update"
 )
 
 // pendingTestPollInterval is how often the agent polls for pending tests between main sync cycles.
@@ -161,8 +160,8 @@ func runManagerOnceWithScanner(cfg *config.Config, reg *registry.Registry, clien
 		PodName:            podName,
 		DeploymentName:     deployment,
 		Version:            cfg.AgentVersion,
-		StartedAt:          update.StartedAt.UTC().Format(time.RFC3339),
-		Capabilities:      append([]string{health.CapabilityEnvRefs}, update.Capabilities()...),
+		StartedAt:          processStartedAt.UTC().Format(time.RFC3339),
+		Capabilities:      []string{health.CapabilityEnvRefs},
 		MemoryUsageBytes:   AgentProcessMemorySys(),
 		// Include the RTT measured on the previous callback cycle so the manager can
 		// track agent-to-manager network latency per pod.  Zero on the very first call.
@@ -245,10 +244,6 @@ func runManagerOnceWithScanner(cfg *config.Config, reg *registry.Registry, clien
 			bufferPayload(payload)
 		} else {
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				// The manager asks this pod to run another agent build: fetch, verify and switch in place.
-				if want := resp.Header.Get("X-Agent-Update"); want != "" {
-					update.Maybe(base, podName, cfg.AgentVersion, want)
-				}
 				if co, ok := decodeClusterObject(resp.Body); ok {
 					reg.SetClusterObject(co)
 				}
@@ -1131,3 +1126,7 @@ func replayPayload(base string, p models.AgentPayload, client *http.Client) {
 		config.LogWarnf("Manager sync: replay returned HTTP %d for deployment=%s", resp.StatusCode, p.DeploymentName)
 	}
 }
+
+// processStartedAt is when this agent process started; the manager shows it, so a container switched to a new image
+// shows its new start time.
+var processStartedAt = time.Now()

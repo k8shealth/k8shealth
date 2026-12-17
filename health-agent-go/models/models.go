@@ -1,6 +1,9 @@
 package models
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // DetectedConnection represents a single remote IP:port observed in /proc/net/tcp.
 // The manager resolves these to service names to detect uncovered dependencies.
@@ -35,7 +38,7 @@ type AgentPayload struct {
 	// Capabilities lists optional protocol features this agent supports ("envRefs": UI tests that reference
 	// environment variables). The manager only uses a feature on agents that announce it; older agents omit the field.
 	Capabilities       []string                            `json:"capabilities,omitempty"`
-	// StartedAt is when this agent process started (RFC 3339). An in-place self-update starts a new process, so it
+	// StartedAt is when this agent process started (RFC 3339). A container switched to a new image starts a new process, so it
 	// restarts the agent's uptime without the pod or container restarting. Older agents omit it.
 	StartedAt          string                              `json:"startedAt,omitempty"`
     MemoryUsageBytes   int64                               `json:"memoryUsageBytes,omitempty"`
@@ -171,6 +174,11 @@ type HealthCheck struct {
 	User string `json:"user,omitempty"`
 	Db   string `json:"db,omitempty"`
 	Pass string `json:"pass,omitempty"`
+	// Access is what the check's own database user can reach (read from the database itself, see
+	// health/access.go). nil when it was not read (no credentials configured on the check).
+	Access *AccessInfo `json:"access,omitempty"`
+	// Load is the raw connection-load facts of the database (caps, sessions, sockets); the manager judges them.
+	Load *LoadInfo `json:"load,omitempty"`
 	// File
 	Path          string `json:"path,omitempty"`
 	Mode          string `json:"mode,omitempty"`
@@ -178,6 +186,55 @@ type HealthCheck struct {
 	Message       string `json:"message,omitempty"`
 	MountSource   string `json:"mountSource,omitempty"`
 	MountSourceIP string `json:"mountSourceIp,omitempty"`
+}
+
+// AccessInfo describes what a database user can reach, in the same words for every engine. It carries facts only
+// (never a password, hash or the raw grant text); the manager decides whether it is a finding.
+//
+// Scope (set by the manager from the raw facts; the agent only sends "unknown" when it could not read): "single" (one database/schema or key space), "multiple" (more than one, or a name pattern),
+// "all" (every database, a superuser, or a global grant), "none" (login only, nothing granted) or
+// "unknown" (could not be read, see Note).
+type AccessInfo struct {
+	Engine    string    `json:"engine"`
+	User      string    `json:"user,omitempty"`
+	Scope     string    `json:"scope"`
+	Admin     bool      `json:"admin,omitempty"`     // can manage users, read files, shut down, or is a superuser
+	Databases []string  `json:"databases,omitempty"` // MySQL schemas, PostgreSQL databases, MongoDB databases, Redis logical dbs
+	Schemas   []string  `json:"schemas,omitempty"`   // PostgreSQL schemas, Redis key patterns
+	Summary   []string  `json:"summary,omitempty"`   // short readable lines: "ALL PRIVILEGES on every database", "role readWrite on app"
+	Truncated bool      `json:"truncated,omitempty"` // lists were cut to the first entries
+	Note      string    `json:"note,omitempty"`      // why Scope is "unknown", or a caveat
+	Grants    []string  `json:"grants,omitempty"`    // MySQL: grant lines cut before the account part (no hash); the manager decides what they mean
+	Visible   []string  `json:"visible,omitempty"`   // MySQL: schemas the user can see; the manager decides what they mean
+	Raw       bool      `json:"raw,omitempty"`       // the facts below are unjudged: the manager works out scope, admin and summary
+	Flags     []string  `json:"flags,omitempty"`     // PostgreSQL role attributes (super, createdb, createrole, bypassrls); Redis: noacl, acl-denied
+	Roles     []string  `json:"roles,omitempty"`     // PostgreSQL built-in roles the user is a member of; MongoDB roles as "role|db"
+	Keys      []string  `json:"keys,omitempty"`      // Redis: the key rules of the ACL as written
+	Commands  string    `json:"commands,omitempty"`  // Redis: the command rules of the ACL as written
+	CheckedAt time.Time `json:"checkedAt"`
+	enc       []byte    // set by Freeze
+}
+
+// accessAlias has AccessInfo's fields without its methods, so MarshalJSON can encode a copy without recursing.
+type accessAlias AccessInfo
+
+// Freeze encodes the info once and drops the lists. The agent keeps the answer for minutes and attaches it to every check
+// run; one compact byte slice is far smaller than many small strings and costs no encoding work per run.
+func (a *AccessInfo) Freeze() {
+	b, err := json.Marshal((*accessAlias)(a))
+	if err != nil {
+		return
+	}
+	a.enc = b
+	a.Databases, a.Schemas, a.Summary, a.Grants, a.Visible, a.Flags, a.Roles, a.Keys, a.Commands = nil, nil, nil, nil, nil, nil, nil, nil, ""
+}
+
+// MarshalJSON returns the frozen encoding when there is one.
+func (a *AccessInfo) MarshalJSON() ([]byte, error) {
+	if a.enc != nil {
+		return a.enc, nil
+	}
+	return json.Marshal((*accessAlias)(a))
 }
 
 // HealthRow for /status HTML (one row in the table).
@@ -261,4 +318,32 @@ type JsonCheckValue struct {
 	ActionMethod  string            `json:"actionMethod,omitempty"`
 	ActionHeaders map[string]string `json:"actionHeaders,omitempty"`
 	ActionOnClose bool              `json:"actionOnClose,omitempty"`
+}
+
+// LoadInfo is what a database check reports about connection load: raw facts only, the manager decides what they mean.
+// A nil pointer field means "could not be read / not applicable" (Note says why); 0 in a limit means "no cap".
+type LoadInfo struct {
+	Engine        string    `json:"engine"`
+	User          string    `json:"user,omitempty"`
+	UserLimit     *int      `json:"userLimit,omitempty"`     // per-user simultaneous cap; 0 = no cap
+	UserHourLimit *int      `json:"userHourLimit,omitempty"` // never sent today: MySQL does not show it to the account itself
+	Own           *int      `json:"own,omitempty"`           // sessions of this same user on the server (all pods/hosts)
+	ServerMax     *int      `json:"serverMax,omitempty"`     // max_connections / maxclients
+	ServerNow     *int      `json:"serverNow,omitempty"`     // server-wide current connections
+	ServerPeak    *int      `json:"serverPeak,omitempty"`    // MySQL Max_used_connections (since server restart)
+	Refused       *int64    `json:"refused,omitempty"`       // MySQL Connection_errors_max_connections (since restart)
+	Sockets       *int      `json:"sockets,omitempty"`       // established TCP sockets from this pod to the database now
+	SocketsPeak   *int      `json:"socketsPeak,omitempty"`   // highest Sockets in the last 5 minutes
+	Addrs         []string  `json:"addrs,omitempty"`         // addresses the check host resolves to (at most 8): lets the manager match pod connections to this server
+	Holders       []Holder  `json:"holders,omitempty"`       // who holds the sessions, per (user, client host); at most 30 entries plus one "(others)" fold
+	Note          string    `json:"note,omitempty"`          // what could not be read and why (one short line)
+	CheckedAt     time.Time `json:"checkedAt"`
+}
+
+// Holder is the number of sessions one database user holds from one client host, as the server shows them (raw facts).
+// Client is the host only, no port; empty when the server does not know it (unix socket, local name, background).
+type Holder struct {
+	User   string `json:"u"`
+	Client string `json:"c,omitempty"`
+	N      int    `json:"n"`
 }

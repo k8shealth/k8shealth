@@ -89,8 +89,6 @@ func (s *Server) register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/script-config", localOnly(method("GET", s.handleScriptConfig)))
 	mux.HandleFunc("/api/script-callback", localOnly(method("POST", s.handleScriptCallback)))
 	mux.HandleFunc("/api/software-probes", localOnly(method("GET", s.handleSoftwareProbes)))
-	mux.HandleFunc("/api/agent-script/version", localOnly(method("GET", s.handleAgentScriptVersion)))
-	mux.HandleFunc("/api/agent-script", localOnly(method("GET", s.handleAgentScript)))
 	mux.HandleFunc("/agent", localOnly(method("GET", s.handleAgent)))
 	mux.HandleFunc("/script", localOnly(method("GET", s.handleScript)))
 	mux.HandleFunc("/cluster", localOnly(method("GET", s.handleCluster)))

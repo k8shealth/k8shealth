@@ -2,11 +2,13 @@ package sync
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	stdsync "sync"
 	"time"
@@ -206,9 +208,8 @@ func runManagerOnceWithScanner(cfg *config.Config, reg *registry.Registry, clien
 	// This is intentionally separate from the HTTP callback POST so manager-side
 	// processing time (JSON parsing, DB writes, etc.) does not inflate the reading.
 	// No special privileges are needed for a TCP dial inside a Kubernetes pod.
-	if tcpRtt := measureTCPRtt(base); tcpRtt > 0 {
-		reg.SetManagerRttMs(tcpRtt)
-	}
+	// Stored even when 0 (not measured) so an old reading is never re-reported as current.
+	reg.SetManagerRttMs(measureTCPRtt(base))
 
 	// Unknown deployment: omit the parameter and let the manager resolve it from the pod name.
 	callbackURL := base + "/api/agent-callback"
@@ -1073,13 +1074,64 @@ func fetchTeamAssignments(base string, reg *registry.Registry, client *http.Clie
 	reg.SetTeamColors(result.Colors)
 }
 
-// replayPayload sends a previously buffered AgentPayload to the manager.
-// Failures are silently ignored — the entry is already removed from the buffer,
-// so a replay failure just means that cycle stays missing rather than re-queuing.
-// measureTCPRtt opens and immediately closes a TCP connection to the manager host.
-// It returns the duration of the TCP 3-way handshake in milliseconds, which is pure
-// network latency with zero server-side processing overhead.
-// Returns 0 if the URL cannot be parsed or the connection fails.
+// Manager RTT measurement.
+//
+// The value reported to the manager must be the network round trip only. Dialling the manager by name folds
+// DNS resolution into the timing (with the Kubernetes search list and ndots:5 a service name costs several
+// lookups, and a node without a local resolver adds a cross-node hop to each), which made healthy nodes look
+// like slow networks. So the name is resolved once, cached, and only the TCP handshake to the resolved
+// address is timed; the median of a few handshakes removes single-packet noise.
+const (
+	managerRttSamples    = 3
+	managerRttDialLimit  = 3 * time.Second
+	managerRttResolveTTL = 5 * time.Minute
+)
+
+var managerRttResolved struct {
+	mu   stdsync.Mutex
+	host string
+	ip   string
+	at   time.Time
+}
+
+// managerRttAddress returns the address to dial for host, resolving it at most once per managerRttResolveTTL.
+func managerRttAddress(host string) string {
+	if net.ParseIP(host) != nil {
+		return host
+	}
+	managerRttResolved.mu.Lock()
+	defer managerRttResolved.mu.Unlock()
+	if managerRttResolved.host == host && managerRttResolved.ip != "" && time.Since(managerRttResolved.at) < managerRttResolveTTL {
+		return managerRttResolved.ip
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), managerRttDialLimit)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		managerRttResolved.ip = ""
+		return ""
+	}
+	ip := addrs[0].IP.String()
+	for _, a := range addrs { // prefer IPv4, same as the HTTP client's dial order for cluster services
+		if a.IP.To4() != nil {
+			ip = a.IP.String()
+			break
+		}
+	}
+	managerRttResolved.host, managerRttResolved.ip, managerRttResolved.at = host, ip, time.Now()
+	return ip
+}
+
+// managerRttForget drops the cached address so the next measurement resolves again (called when a dial fails).
+func managerRttForget() {
+	managerRttResolved.mu.Lock()
+	managerRttResolved.ip = ""
+	managerRttResolved.mu.Unlock()
+}
+
+// measureTCPRtt returns the TCP handshake time to the manager in milliseconds (median of managerRttSamples
+// connects to the resolved address, never below 1 ms for a successful connect). It returns 0 when the URL
+// cannot be parsed or no connect succeeds; 0 means "not measured" to the manager.
 func measureTCPRtt(managerBase string) int64 {
 	u, err := url.Parse(managerBase)
 	if err != nil || u.Host == "" {
@@ -1094,17 +1146,41 @@ func measureTCPRtt(managerBase string) int64 {
 			port = "80"
 		}
 	}
-	addr := net.JoinHostPort(host, port)
-	start := time.Now()
-	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
-	if err != nil {
+	ip := managerRttAddress(host)
+	if ip == "" {
 		return 0
 	}
-	rtt := time.Since(start).Milliseconds()
-	conn.Close()
-	return rtt
+	addr := net.JoinHostPort(ip, port)
+	var samples []time.Duration
+	for i := 0; i < managerRttSamples; i++ {
+		start := time.Now()
+		conn, err := net.DialTimeout("tcp", addr, managerRttDialLimit)
+		if err != nil {
+			managerRttForget()
+			continue
+		}
+		samples = append(samples, time.Since(start))
+		conn.Close()
+	}
+	return medianRttMs(samples)
 }
 
+// medianRttMs is the median of the samples in whole milliseconds, rounded up so a real connect never reads 0.
+func medianRttMs(samples []time.Duration) int64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+	ms := (samples[len(samples)/2] + time.Millisecond - 1) / time.Millisecond
+	if ms < 1 {
+		ms = 1
+	}
+	return int64(ms)
+}
+
+// replayPayload sends a previously buffered AgentPayload to the manager.
+// Failures are silently ignored — the entry is already removed from the buffer,
+// so a replay failure just means that cycle stays missing rather than re-queuing.
 func replayPayload(base string, p models.AgentPayload, client *http.Client) {
 	callbackURL := base + "/api/agent-callback?deployment=" + url.QueryEscape(p.DeploymentName)
 	body, err := json.Marshal(p)

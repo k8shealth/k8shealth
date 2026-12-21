@@ -1,6 +1,6 @@
 healthAgentSidecar:
   # Full image reference injected into labelled pods.
-  image: ghcr.io/k8shealth/health-agent:1.0.394
+  image: ghcr.io/k8shealth/health-agent:1.0.395
   # Label / annotation prefix: pods labelled <domain>/enabled=enabled get the agent. The manager reports this
   # value to the UI, so the onboarding command always matches the installed policy.
   domain: k8shealth.io
@@ -37,7 +37,13 @@ verifyAgentImage:
   mode: Audit            # Audit | Enforce
   failurePolicy: Ignore  # Ignore = never block pods while Kyverno is unreachable; Fail = fail closed
   repository: ghcr.io/k8shealth/health-agent
-  publicKey: ""          # PEM text of the cosign public key that signs the agent image
+  # PEM text of the cosign public key that signs the agent image. Default = our release key (a public key is safe to ship);
+  # every ghcr.io/k8shealth/health-agent tag from 1.0.395 on is signed with it. Set your own only if you mirror and re-sign the image.
+  publicKey: |-
+    -----BEGIN PUBLIC KEY-----
+    MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEseEXcp7+NnHMRlE/ELrA7lAbGADu
+    h5nspZOX73QULc39Uj2kaWvIoInQgM6acSRwojv/ZwjyONsrHys3EcOw6g==
+    -----END PUBLIC KEY-----
   # Private registry only: names of read-only pull secrets in Kyverno's namespace that let Kyverno read the image and its signature.
   # Public images (ghcr.io/k8shealth) need none.
   registrySecrets: []

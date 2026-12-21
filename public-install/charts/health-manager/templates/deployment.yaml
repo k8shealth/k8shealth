@@ -193,6 +193,14 @@ spec:
                   name: {{ include "helm-chart.fullname" . }}-security
                   key: remember-me-key
                   optional: true
+            # Only while the key is being changed: the old key, so values sealed with it are still read and are sealed
+            # again with the current one.
+            - name: HEALTH_SECURITY_MFA_PREVIOUS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "helm-chart.fullname" . }}-security
+                  key: mfa-previous-key
+                  optional: true
             {{- end }}
             {{- if .Values.tunnelService.enabled }}
             # The Service that publishes the tunnel. The manager reads its load balancer address / NodePort from the

@@ -1,0 +1,30 @@
+{{- /*
+First install only: the bundled MySQL needs a volume. Without a default StorageClass it stays Pending forever,
+so stop here and say what is missing. `lookup` returns nothing without a cluster (helm template, Argo CD):
+the result then has no "items" key and the check is skipped.
+*/ -}}
+{{- if and .Release.IsInstall .Values.mysql.enabled .Values.mysql.persistence.enabled (not .Values.mysql.persistence.storageClass) }}
+{{- $classes := lookup "storage.k8s.io/v1" "StorageClass" "" "" }}
+{{- if hasKey $classes "items" }}
+{{- $hasDefault := false }}
+{{- range $classes.items }}
+{{- $a := .metadata.annotations | default dict }}
+{{- if or (eq (get $a "storageclass.kubernetes.io/is-default-class") "true") (eq (get $a "storageclass.beta.kubernetes.io/is-default-class") "true") }}
+{{- $hasDefault = true }}
+{{- end }}
+{{- end }}
+{{- /* A volume kept from an earlier install needs no StorageClass. */ -}}
+{{- $claim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "data-%s-mysql-0" (include "helm-chart.fullname" .)) }}
+{{- if and (not $hasDefault) (ne (dig "status" "phase" "" $claim) "Bound") }}
+{{- fail `
+
+Nothing was installed. The bundled MySQL needs a disk, and this cluster has no default StorageClass.
+Fix one of these, then run the same command again:
+  - Mark a StorageClass as default. On Amazon EKS first add the EBS disk driver, then create a default
+    gp3 StorageClass: https://k8shealth.io/quickstart (AWS tab, "Check your cluster")
+  - Or name an existing one: --set mysql.persistence.storageClass=<name>
+  - Or use your own database (externalDatabase in the values file)
+` }}
+{{- end }}
+{{- end }}
+{{- end }}

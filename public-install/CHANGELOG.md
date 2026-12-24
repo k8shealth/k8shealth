@@ -3,6 +3,11 @@
 What changed in each published k8shealth release, newest first. The lines of a release are also the message of its
 commit in this repository.
 
+## 1.0.418 - 2026-12-24
+
+- Installing with the bundled database on a cluster with no default StorageClass now stops at once and says how to fix it, instead of waiting until it times out.
+- Running the install command again within 24 hours of the first install now prints the setup code.
+
 ## 1.0.417 - 2026-12-24
 
 - "Call in" is always in the header. For a problem no alert has caught, it asks what is wrong and opens a manual incident: only the people you choose are alerted, you resolve it by hand, and it stays out of the statistics.

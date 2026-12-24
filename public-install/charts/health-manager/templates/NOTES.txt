@@ -8,8 +8,23 @@
  Open your cluster in the k8shealth app and enter this code when it asks.
 
 {{- else if .Values.onboarding.enabled }}
+{{- /* A first install that timed out never showed these notes, so a rerun within the code's 24 hours prints it too. */ -}}
+{{- $setup := lookup "v1" "Secret" .Release.Namespace (printf "%s-setup" (include "helm-chart.fullname" .)) }}
+{{- $fresh := false }}
+{{- if $setup }}
+{{- $fresh = lt (sub (now | unixEpoch | int64) (toDate "2006-01-02T15:04:05Z07:00" $setup.metadata.creationTimestamp | unixEpoch | int64)) 86400 }}
+{{- end }}
+{{- if $fresh }}
+
+ k8shealth manager upgraded.
+
+   SETUP CODE:  {{ include "helm-chart.setupCode" . }}   (single use, valid 24 hours)
+
+ If it was already used or has expired, the newest one is in the manager log:
+{{- else }}
 
  k8shealth manager upgraded. The setup code is in the manager log:
+{{- end }}
    macOS / Linux : kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/component=manager --tail=-1 | grep 'SETUP CODE' | tail -n 1
    Windows (PS)  : kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/component=manager --tail=-1 | Select-String 'SETUP CODE' | Select-Object -Last 1
 

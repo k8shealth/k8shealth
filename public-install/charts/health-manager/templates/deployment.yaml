@@ -138,6 +138,13 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            {{- $ingressHost := "" }}
+            {{- if and .Values.ingress.enabled .Values.ingress.hosts }}{{- $ingressHost = (first .Values.ingress.hosts).host }}{{- end }}
+            {{- if $ingressHost }}
+            # Where e-mails about waiting devices link to. Without an ingress host the manager does not send them.
+            - name: MANAGER_INGRESS_URL
+              value: {{ printf "%s://%s" (ternary "https" "http" (not (empty .Values.ingress.tls))) $ingressHost | quote }}
+            {{- end }}
             {{- if .Values.mysql.enabled }}
             # Quick-start: bundled MySQL (see templates/mysql.yaml). extraEnv below can still override.
             - name: SPRING_DATASOURCE_URL

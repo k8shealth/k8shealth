@@ -3,6 +3,11 @@
 What changed in each published k8shealth release, newest first. The lines of a release are also the message of its
 commit in this repository.
 
+## 1.0.419 - 2026-12-24
+
+- When saving something fails, the dashboard now says why instead of doing nothing; a failed incident note keeps the editor open.
+- "Saving…", "Loading…" and similar show an ellipsis again instead of a question mark.
+
 ## 1.0.418 - 2026-12-24
 
 - Installing with the bundled database on a cluster with no default StorageClass now stops at once and says how to fix it, instead of waiting until it times out.

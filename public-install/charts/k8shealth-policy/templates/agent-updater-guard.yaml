@@ -12,6 +12,9 @@ apiVersion: kyverno.io/v1
 kind: ClusterPolicy
 metadata:
   name: k8shealth-restrict-agent-updater
+  annotations:
+    # Pods only. Without this Kyverno copies the rule to Deployments, which would refuse every Redeploy by the manager.
+    pod-policies.kyverno.io/autogen-controllers: none
   labels:
     app.kubernetes.io/part-of: k8shealth
 spec:

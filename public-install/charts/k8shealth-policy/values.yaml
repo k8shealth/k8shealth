@@ -1,6 +1,6 @@
 healthAgentSidecar:
   # Full image reference injected into labelled pods.
-  image: ghcr.io/k8shealth/health-agent:1.0.419
+  image: ghcr.io/k8shealth/health-agent:1.0.431
   # Label / annotation prefix: pods labelled <domain>/enabled=enabled get the agent. The manager reports this
   # value to the UI, so the onboarding command always matches the installed policy.
   domain: k8shealth.io
@@ -58,3 +58,10 @@ updater:
   sidecarContainer: zz-health-agent
   toolsInitContainer: zz-health-tools   # init container of the injection that uses the same image; it follows the sidecar
   allowedRepository: ghcr.io/k8shealth/health-agent
+
+# Limits the manager's "Redeploy" button (manager chart redeploy.enabled) to restarting a workload. Kubernetes 1.27+.
+redeploy:
+  enabled: false
+  serviceAccount:
+    name: health-manager
+    namespace: k8shealth

@@ -1,0 +1,67 @@
+{{- if (.Values.redeploy).enabled }}
+{{- if and .Values.kyverno.install (not (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "clusterpolicies.kyverno.io")) }}
+{{- fail "redeploy.enabled needs Kyverno's CRDs to exist before this chart renders. Install Kyverno first, then run this chart with --set kyverno.install=false --set redeploy.enabled=true." }}
+{{- end }}
+{{- if semverCompare "<1.27-0" .Capabilities.KubeVersion.Version }}
+{{- fail "redeploy.enabled needs Kubernetes 1.27 or newer: on older clusters this policy would also block other people's deploys whenever Kyverno is down." }}
+{{- end }}
+{{- $account := printf "system:serviceaccount:%s:%s" .Values.redeploy.serviceAccount.namespace .Values.redeploy.serviceAccount.name }}
+# Limits what the manager's "Redeploy" permission can do to a Deployment, StatefulSet or DaemonSet: set the restart time on
+# the pod template, and nothing else. matchConditions scope the webhook to the manager's account, so a Kyverno outage blocks
+# only the manager, never anybody else's deploy.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: k8shealth-restrict-redeploy
+  labels:
+    app.kubernetes.io/part-of: k8shealth
+spec:
+  validationFailureAction: Enforce
+  background: false
+  webhookConfiguration:
+    failurePolicy: Fail
+    matchConditions:
+      - name: only-the-manager
+        expression: 'request.userInfo.username == "{{ $account }}"'
+  rules:
+    - name: manager-may-only-restart
+      match:
+        any:
+          - resources:
+              kinds: [Deployment, StatefulSet, DaemonSet]
+              operations: [UPDATE]
+            subjects:
+              - kind: ServiceAccount
+                name: {{ .Values.redeploy.serviceAccount.name | quote }}
+                namespace: {{ .Values.redeploy.serviceAccount.namespace | quote }}
+      validate:
+        message: The k8shealth manager may only restart this workload (kubectl.kubernetes.io/restartedAt), nothing else.
+        deny:
+          conditions:
+            any:
+              - key: "{{ `{{` }} (merge(request.object.spec || `{}`, `{\"template\":null}`)) == (merge(request.oldObject.spec || `{}`, `{\"template\":null}`)) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (request.object.spec.template.spec || `{}`) == (request.oldObject.spec.template.spec || `{}`) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (merge(request.object.spec.template.metadata || `{}`, `{\"annotations\":null}`)) == (merge(request.oldObject.spec.template.metadata || `{}`, `{\"annotations\":null}`)) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (merge(request.object.spec.template.metadata.annotations || `{}`, `{\"kubectl.kubernetes.io/restartedAt\":null}`)) == (merge(request.oldObject.spec.template.metadata.annotations || `{}`, `{\"kubectl.kubernetes.io/restartedAt\":null}`)) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (request.object.metadata.labels || `{}`) == (request.oldObject.metadata.labels || `{}`) {{ `}}` }}"
+                operator: Equals
+                value: false
+              # Kubernetes itself raises this counter on every DaemonSet template change, before the policy sees the request
+              - key: "{{ `{{` }} (merge(request.object.metadata.annotations || `{}`, `{\"deprecated.daemonset.template.generation\":null}`)) == (merge(request.oldObject.metadata.annotations || `{}`, `{\"deprecated.daemonset.template.generation\":null}`)) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (request.object.metadata.ownerReferences || `[]`) == (request.oldObject.metadata.ownerReferences || `[]`) {{ `}}` }}"
+                operator: Equals
+                value: false
+              - key: "{{ `{{` }} (request.object.metadata.finalizers || `[]`) == (request.oldObject.metadata.finalizers || `[]`) {{ `}}` }}"
+                operator: Equals
+                value: false
+{{- end }}

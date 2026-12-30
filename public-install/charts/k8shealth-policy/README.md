@@ -30,6 +30,11 @@ helm upgrade --install k8shealth-policy oci://ghcr.io/k8shealth/charts/k8shealth
 
 If Kyverno is already installed in the cluster, add `--set kyverno.install=false`.
 
+## Redeploy from the dashboard
+
+`redeploy.enabled=true` limits what the manager may change on a workload to restarting it. Turn it on before the
+manager chart's `redeploy.enabled`. It needs Kyverno and Kubernetes 1.27 or newer.
+
 ## Related charts
 
 | Chart | What it does |

@@ -3,6 +3,47 @@
 What changed in each published k8shealth release, newest first. The lines of a release are also the message of its
 commit in this repository.
 
+## 1.0.431 - 2026-12-30
+
+- Fixed: "Redeploy" was refused for DaemonSets, and for every app when the agent update rule was also on. Update the `k8shealth-policy` chart together with the manager.
+- "Restart" and "Redeploy" in the pod window are now two red buttons.
+
+## 1.0.430 - 2026-12-30
+
+- New: "Redeploy" in the pod window replaces every pod of an app by its own rollout strategy, and warns first when that means downtime. Off until you turn it on with `redeploy.enabled` and `redeploy.namespaces`; it needs the matching `redeploy.enabled` rule of the policy chart, the "Redeploy apps" permission and two-step verification.
+
+## 1.0.429 - 2026-12-29
+
+- Fixed: a "Worker failure" incident could stay open after everything on the worker had recovered. It now closes by itself.
+
+## 1.0.428 - 2026-12-29
+
+- Fixed: Access guard incidents closed by themselves after 5 minutes and opened again at the next scan, alerting each time. They now stay open until the guard finds the problem gone.
+
+## 1.0.427 - 2026-12-29
+
+- Access guard: a Cloudflare skip rule that lets visitors past a restriction on an internal system now opens an incident and alerts, not only a warning on the screen.
+
+## 1.0.426 - 2026-12-28
+
+- Fixed: a member without two-step verification could be asked for a setup code at k8shealth.io sign-in with no way to get one. Administrators can now issue a code to any such member under Users.
+
+## 1.0.425 - 2026-12-28
+
+- New: Prometheus Alertmanager can send its alerts to the manager. A firing alert opens an incident and a resolved one closes it. Set it up under Settings > Integrations > Alertmanager.
+- New: restart a single pod from the dashboard, also on the phone. Off until you turn it on with `podRestart.enabled=true`; it needs the new "Restart pods" permission (administrators have it) and two-step verification.
+- Link a phone by comparing a number. The screen shows what it is waiting for and asks again by itself.
+- Signing in with k8shealth.io on the wrong account now says who you are and offers another account.
+- The setup wizard moves on by itself once a step is done.
+- Access guard no longer reports a lost IP restriction when Cloudflare does not answer.
+- Fixed popups that stayed on screen after an incident closed; popups now follow the mouse without redrawing the dashboard.
+
+## 1.0.420 - 2026-12-24
+
+- Security: two fixes to sign-in with two-step verification. Upgrade recommended.
+- After a typed code, only a phone that was already allowed to sign in once is asked to turn phone sign-in on again. For any other phone an administrator clicks "Allow sign-in" and compares the code.
+- Phone app: "Sign out" now signs you out, so you can switch accounts.
+
 ## 1.0.419 - 2026-12-24
 
 - When saving something fails, the dashboard now says why instead of doing nothing; a failed incident note keeps the editor open.

@@ -246,3 +246,17 @@ recovery:
 # Label/annotation prefix used by the agent injection policy (install/kyverno). Must match healthAgentSidecar.domain there.
 agent:
   domain: k8shealth.io
+
+# "Redeploy" in the dashboard (replace every pod of an app), off by default. Grants `patch` on deployments, statefulsets and
+# daemonsets in the listed namespaces only. Needs the redeploy rule of the k8shealth-policy chart (redeploy.enabled=true)
+# and Kubernetes 1.27+. Users also need the "Redeploy apps" permission and two-step verification.
+redeploy:
+  enabled: false
+  namespaces: []            # required when enabled, e.g. [shop, web]
+
+# "Restart pod" in the dashboard, off by default. Grants the manager `create pods/eviction` (templates/rbac-cluster.yaml).
+# Users also need the "Restart pods" permission (admins have it) and two-step verification.
+podRestart:
+  enabled: false
+  namespaces: []            # empty = every namespace. Limits the manager's own service account only; a cluster
+                            # connected with a pasted token is limited by what that token may do

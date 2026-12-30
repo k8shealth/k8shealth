@@ -37,6 +37,20 @@ metadata:
 
 Supported check kinds: `http`, `mysql`, `postgres`, `redis`, `mongodb`, `kafka`, `file`.
 
+## Restart and redeploy from the dashboard
+
+Off by default. **Restart this pod** evicts one pod; **Redeploy all pods** restarts a whole Deployment, StatefulSet
+or DaemonSet by its own rollout strategy. Users need the matching permission and two-step verification. Redeploy
+also needs Kubernetes 1.27+ and the policy chart's redeploy rule, so turn that on first (`helm list -A` shows its
+release name; Helm 3.14+):
+
+```sh
+helm upgrade k8shealth-policy ./charts/k8shealth-policy -n k8shealth --reset-then-reuse-values --set redeploy.enabled=true
+helm upgrade k8shealth ./charts/health-manager -n k8shealth --reset-then-reuse-values \
+  --set podRestart.enabled=true --set 'podRestart.namespaces={shop,web}' \
+  --set redeploy.enabled=true --set 'redeploy.namespaces={shop,web}'
+```
+
 ## Install options
 
 `install.sh` reads these environment variables (all optional):

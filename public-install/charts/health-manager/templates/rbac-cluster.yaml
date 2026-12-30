@@ -1,5 +1,5 @@
 {{- if and .Values.cluster.inCluster.enabled .Values.cluster.inCluster.rbac.create }}
-# Read-only access for the manager to the cluster it runs in. No write verbs anywhere.
+# Read-only access for the manager to the cluster it runs in. No write verbs here; the only one the chart can add is pod eviction (podRestart.enabled, off).
 # The manager registers this cluster itself on first start (HM_INCLUSTER_AUTOREGISTER), using the pod's
 # service account token, so nothing has to be created or pasted by hand.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -62,4 +62,92 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "helm-chart.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if and .Values.cluster.inCluster.rbac.create .Values.podRestart.enabled }}
+---
+# Optional (podRestart.enabled): "Restart pod" in the dashboard. Eviction only, so PodDisruptionBudgets still decide; it
+# cannot change any object. podRestart.namespaces limits where (a RoleBinding per namespace); empty = every namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "helm-chart.fullname" . }}-pod-restart
+  labels:
+    {{- include "helm-chart.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods/eviction]
+    verbs: [create]
+{{- if .Values.podRestart.namespaces }}
+{{- range .Values.podRestart.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "helm-chart.fullname" $ }}-pod-restart
+  namespace: {{ . | quote }}
+  labels:
+    {{- include "helm-chart.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "helm-chart.fullname" $ }}-pod-restart
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "helm-chart.serviceAccountName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- else }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "helm-chart.fullname" . }}-pod-restart
+  labels:
+    {{- include "helm-chart.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "helm-chart.fullname" . }}-pod-restart
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "helm-chart.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- if and .Values.cluster.inCluster.rbac.create (.Values.redeploy).enabled }}
+{{- if not .Values.redeploy.namespaces }}
+{{- fail "redeploy.enabled needs redeploy.namespaces: the namespaces where apps may be redeployed" }}
+{{- end }}
+---
+# Optional (redeploy.enabled): "Redeploy" in the dashboard. `patch` cannot be limited to one field by RBAC; the
+# k8shealth-policy redeploy rule (a Kyverno ClusterPolicy) does that, and the manager refuses to redeploy without it.
+# Install that policy first.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "helm-chart.fullname" . }}-redeploy
+  labels:
+    {{- include "helm-chart.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [patch]
+{{- range .Values.redeploy.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "helm-chart.fullname" $ }}-redeploy
+  namespace: {{ . | quote }}
+  labels:
+    {{- include "helm-chart.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "helm-chart.fullname" $ }}-redeploy
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "helm-chart.serviceAccountName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
 {{- end }}

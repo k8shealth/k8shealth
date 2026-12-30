@@ -145,6 +145,18 @@ spec:
             - name: MANAGER_INGRESS_URL
               value: {{ printf "%s://%s" (ternary "https" "http" (not (empty .Values.ingress.tls))) $ingressHost | quote }}
             {{- end }}
+            {{- if (.Values.redeploy).enabled }}
+            - name: HM_REDEPLOY_ENABLED
+              value: "true"
+            {{- end }}
+            {{- if .Values.podRestart.enabled }}
+            - name: HM_POD_RESTART_ENABLED
+              value: "true"
+            {{- end }}
+            # Address other workloads in the cluster use (shown for the Alertmanager webhook). A headless Service is
+            # reached on the container port.
+            - name: MANAGER_SERVICE_URL
+              value: "http://{{ include "helm-chart.fullname" . }}.{{ .Release.Namespace }}.svc:{{ ternary (.Values.service.targetPort | default 8080) .Values.service.port (eq (toString .Values.service.clusterIP) "None") }}"
             {{- if .Values.mysql.enabled }}
             # Quick-start: bundled MySQL (see templates/mysql.yaml). extraEnv below can still override.
             - name: SPRING_DATASOURCE_URL
